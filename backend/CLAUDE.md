@@ -45,7 +45,7 @@ backend/
 │   ├── profileExtractor.js      Resume text (unpdf, mammoth, word-extractor, tesseract.js OCR) → profile card fields, cleanProfile
 │   ├── profileBuilder.js        startProfileBuild: background build of the card (one at a time, never twice for the same documents)
 │   ├── realtime.js              Real-time chat: WebSocket at /ws (ws package), tickets, sendTo(userId, event)
-│   ├── cron.js                  Scheduled jobs (none yet; OTP cleanup comes after deployment)
+│   ├── cron.js                  Scheduled jobs: expire match requests (2 AM), keep-awake ping of its own /health every 5 min on Render
 │   └── status_codes.js          HTTP statuses and the response `code` values
 ├── middleware/middleware.js     Response senders and request middleware (see below)
 ├── languages/                   Response messages: en.js, hn.js (hi), guj.js (gu)

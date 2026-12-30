@@ -10,6 +10,19 @@ const startCronJobs = () => {
     cron.schedule("0 2 * * *", () => {
         expireRequests().catch((error) => console.error("cron: expiring requests failed:", error.message));
     });
+
+    // Keep awake: Render's free plan puts the service to sleep after 15 minutes without a request from outside, and
+    // waking takes about 30 s (the first API calls then fail with 502). Every 5 minutes the server calls its own
+    // public /health (through Render, so it counts as a visitor). Only on Render: RENDER_EXTERNAL_URL is set there,
+    // KEEP_AWAKE_URL overrides it. It can't wake a service that is already asleep; that takes one outside request
+    const keepAwakeUrl = (process.env.KEEP_AWAKE_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/+$/, "");
+    if (keepAwakeUrl) {
+        cron.schedule("*/5 * * * *", () => {
+            fetch(`${keepAwakeUrl}/health`, { cache: "no-store", signal: AbortSignal.timeout(20_000) })
+                .catch((error) => console.error("cron: keep-awake ping failed:", error.message));
+        });
+        console.log(`✓ Keep-awake ping every 5 minutes: ${keepAwakeUrl}/health`);
+    }
 };
 
 export default startCronJobs;
