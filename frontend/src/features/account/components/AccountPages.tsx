@@ -219,16 +219,24 @@ function UploadResume({ limits, onDone }: { limits: ResumeList['limits']; onDone
 
 /** Account → Resumes: the job seeker's saved resumes (GET /resumes). The resume from verification shows here too. */
 export function Resumes() {
+  const seeker = useRole() === 'candidate';
   const [data, setData] = useState<ResumeList | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
   const [confirm, setConfirm] = useState<number | null>(null);
 
-  useEffect(() => {
+  const load = () => {
+    setError(null);
     void resumeService.list().then((j) => {
       if (j.code === 1 && j.data) setData(j.data);
-      else toast(errMsg(j));
+      else setError(errMsg(j));
     });
-  }, []);
+  };
+
+  // recruiters have no resumes: don't ask the server (it answers 403)
+  useEffect(() => {
+    if (seeker) load();
+  }, [seeker]);
 
   const act = async (id: number, call: (id: number) => ReturnType<typeof resumeService.remove>) => {
     setBusy(id);
@@ -240,6 +248,21 @@ export function Resumes() {
     toast(j.message);
   };
 
+  if (!seeker)
+    return (
+      <div className="wrap">
+        <p className="sub">Only job seekers keep resumes here.</p>
+      </div>
+    );
+  if (error)
+    return (
+      <div className="wrap" style={{ maxWidth: 820 }}>
+        <div className="note" style={{ marginBottom: 12 }}>{error}</div>
+        <button className="btn clay sm" onClick={load}>
+          Try again
+        </button>
+      </div>
+    );
   if (!data) return <Loader variant="page" label="Loading your resumes…" />;
   const full = data.resumes.length >= data.limits.max;
   return (
