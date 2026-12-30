@@ -13,6 +13,26 @@ function clientIp(req: NextRequest): string {
   return (req.headers.get('cf-connecting-ip') || req.headers.get('true-client-ip') || req.headers.get('x-real-ip') || forwarded || '').trim();
 }
 
+/* On Render's free plan the backend sleeps after 15 minutes; while it wakes (about 30 s) Render answers 502/503/504
+   at once, or the connection fails. Those requests never reached the API, so they are sent again until it is up:
+   the visitor sees a slower first call instead of an error. */
+const WAKE_STATUSES = [502, 503, 504];
+const WAKE_WAIT_MS = 50_000;
+const RETRY_EVERY_MS = 3_000;
+
+async function fetchWhileWaking(url: string, init: RequestInit): Promise<Response> {
+  const giveUpAt = Date.now() + WAKE_WAIT_MS;
+  for (;;) {
+    try {
+      const r = await fetch(url, init);
+      if (!WAKE_STATUSES.includes(r.status) || Date.now() + RETRY_EVERY_MS > giveUpAt) return r;
+    } catch (error) {
+      if (Date.now() + RETRY_EVERY_MS > giveUpAt) throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_EVERY_MS));
+  }
+}
+
 async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }> }) {
   const { path } = await ctx.params;
   const url = BACKEND + '/api/v1/' + path.map(encodeURIComponent).join('/') + new URL(req.url).search;
@@ -31,7 +51,7 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
   if (req.method !== 'GET' && req.method !== 'HEAD') init.body = await req.arrayBuffer();
 
   try {
-    const r = await fetch(url, init);
+    const r = await fetchWhileWaking(url, init);
     const out: Record<string, string> = { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' };
     const disposition = r.headers.get('content-disposition'); // file downloads (e.g. a resume)
     if (disposition) out['content-disposition'] = disposition;
@@ -43,3 +63,5 @@ async function proxy(req: NextRequest, ctx: { params: Promise<{ path: string[] }
 
 export { proxy as GET, proxy as POST, proxy as PUT, proxy as DELETE };
 export const dynamic = 'force-dynamic';
+// Room on Vercel for the wake-up retries above (WAKE_WAIT_MS) plus the request itself
+export const maxDuration = 60;
