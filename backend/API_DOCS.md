@@ -67,7 +67,8 @@ Response `data`:
 { "type": "email", "verified_token": "812.1797000000.Xk…", "expires_in_seconds": 1800 }
 ```
 - Keep `verified_token` for `/auth/signup` (`email_token` / `mobile_token`). It works 30 minutes and only for that
-  email / number. The code is used up by sign-up, not here.
+  email / number, and makes one account. The code is used up here: verifying it again answers "Invalid OTP" (send a
+  new code). Sending a new code ends the codes sent before it.
 - Wrong / expired code → `code: 0` (`rest_invalid_otp`, `rest_expired_otp`, `rest_otp_attempts_exceeded`),
   `data: { "field": "email" }` or `{ "field": "mobile" }`. Taken since the code was sent → `rest_email_already_exists`
   / `rest_user_mobile_already_exists`.

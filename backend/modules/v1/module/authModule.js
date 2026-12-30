@@ -13,8 +13,9 @@ const { OTP_PURPOSE, OTP_EXPIRY_MINUTES, SIGNUP_VERIFIED_MINUTES, CONSENT_TYPES,
 // ---------- Sign-up "verified" tokens ----------
 // /auth/verify-otp checks one sign-up code and answers a token "<code id>.<expiry in seconds>.<signature>".
 // The signature (OTP_SECRET) covers the code id, the expiry, the purpose and the hash of the email / number,
-// so a token works only for the email or number it was made for. Nothing is stored for it: /auth/signup checks
-// the signature and uses the code up (otp_codes.used_at) in its transaction, so one code makes one account
+// so a token works only for the email or number it was made for. Nothing is stored for it: /auth/verify-otp used the
+// code up (otp_codes.used_at), and /auth/signup checks the signature and claims the code for the new account
+// (otp.claimForSignup) in its transaction, so one code makes one account
 const verifiedSignature = (otpId, expires, purpose, target_hash) => crypto
     .createHmac("sha256", process.env.OTP_SECRET)
     .update(`signup_verified:${otpId}:${expires}:${purpose}:${target_hash}`)
@@ -175,7 +176,8 @@ const authModule = {
 
     // "Verify" next to a sign-up code. With email: the email code; with mobile_number: the SMS code. A right code
     // answers { verified_token, type, expires_in_seconds }: /auth/signup needs the email's and the number's token.
-    // The code is not used up here (sign-up does that), and every check counts as one of its OTP_MAX_ATTEMPTS
+    // A right code is used up here (otp_codes.used_at), so it verifies once; its token makes one account (sign-up
+    // claims the code). Every check counts as one of its OTP_MAX_ATTEMPTS
     async verifyOtp(request, res) {
         try {
             const { email, country_code, mobile_number } = request;
@@ -194,6 +196,10 @@ const authModule = {
             const checked = await otp.check({ target_hash, purpose, code: request.otp });
             if (checked.errorKey) {
                 return middleware.sendError(res, checked.errorKey, { field: isEmail ? "email" : "mobile" });
+            }
+            // Used up now: the same code can't be verified again (two requests at once: only one gets a token)
+            if (!(await otp.markUsed(checked.otpId))) {
+                return middleware.sendError(res, "rest_invalid_otp", { field: isEmail ? "email" : "mobile" });
             }
 
             return middleware.sendSuccess(res, isEmail ? "rest_email_code_verified" : "rest_mobile_code_verified", {
@@ -254,16 +260,6 @@ const authModule = {
             try {
                 await client.query("BEGIN");
 
-                // Two requests with the same tokens can't both create an account
-                if (!(await otp.markUsed(emailOtpId, client))) {
-                    await client.query("ROLLBACK");
-                    return middleware.sendError(res, "rest_email_not_verified", { field: "email" });
-                }
-                if (mobileOtpId && !(await otp.markUsed(mobileOtpId, client))) {
-                    await client.query("ROLLBACK");
-                    return middleware.sendError(res, "rest_mobile_not_verified", { field: "mobile" });
-                }
-
                 // The mobile number and the email are saved only now, after the codes proved they belong to this user
                 // (the number without a code while constant.PHONE_OTP is off: mobile_verified_at stays empty)
                 const created = await client.query(
@@ -275,6 +271,16 @@ const authModule = {
                     [role, full_name, email, country_code, mobile_number, password_hash, constant.SIGNUP_NEXT_STEP[role]],
                 );
                 user = created.rows[0];
+
+                // A token makes one account: this one claims its codes (two requests with the same tokens: one wins)
+                if (!(await otp.claimForSignup(emailOtpId, OTP_PURPOSE.SIGNUP_EMAIL, user.id, client))) {
+                    await client.query("ROLLBACK");
+                    return middleware.sendError(res, "rest_email_not_verified", { field: "email" });
+                }
+                if (mobileOtpId && !(await otp.claimForSignup(mobileOtpId, OTP_PURPOSE.SIGNUP, user.id, client))) {
+                    await client.query("ROLLBACK");
+                    return middleware.sendError(res, "rest_mobile_not_verified", { field: "mobile" });
+                }
 
                 for (const consent_type of consents) {
                     await client.query(

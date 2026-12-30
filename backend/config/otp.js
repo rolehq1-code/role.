@@ -34,6 +34,13 @@ const otp = {
         const reallySent = constant.EMAIL_OTP_PURPOSES.includes(purpose) && mail.isMailEnabled();
         const isDemo = process.env.NODE_ENV !== "production" && !reallySent;
         const code = common.generateOtp(reallySent);
+        // A resend ends the codes sent before it for the same target and purpose: only the newest one can be used
+        await db.query(
+            `UPDATE otp_codes SET expires_at = NOW(), updated_at = NOW()
+             WHERE target_hash = $1 AND purpose = $2 AND user_id IS NOT DISTINCT FROM $3
+               AND used_at IS NULL AND expires_at > NOW()`,
+            [target_hash, purpose, user_id],
+        );
         const saved = await db.query(
             `INSERT INTO otp_codes (target_hash, purpose, user_id, otp_hash, expires_at, request_ip)
              VALUES ($1, $2, $3, $4, NOW() + make_interval(mins => $5::int), $6)
@@ -90,7 +97,22 @@ const otp = {
     // Uses the code up. false = it was already used (two requests with the same code at the same moment).
     // client: the transaction's client, so the code is used only if the rest of the save succeeds
     async markUsed(otpId, client = db) {
-        const result = await client.query("UPDATE otp_codes SET used_at = NOW() WHERE id = $1 AND used_at IS NULL", [otpId]);
+        const result = await client.query(
+            "UPDATE otp_codes SET used_at = NOW(), updated_at = NOW() WHERE id = $1 AND used_at IS NULL",
+            [otpId],
+        );
+        return result.rowCount === 1;
+    },
+
+    // Sign-up: /auth/verify-otp uses the code up at once, and its verified token makes one account. That account
+    // claims the code (user_id, empty for sign-up codes until then) in the sign-up transaction; false = the token
+    // was already used for an account
+    async claimForSignup(otpId, purpose, userId, client = db) {
+        const result = await client.query(
+            `UPDATE otp_codes SET user_id = $1, updated_at = NOW()
+             WHERE id = $2 AND purpose = $3 AND used_at IS NOT NULL AND user_id IS NULL`,
+            [userId, otpId, purpose],
+        );
         return result.rowCount === 1;
     },
 
