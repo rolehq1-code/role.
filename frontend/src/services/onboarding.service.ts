@@ -1,5 +1,6 @@
 import { api, upload } from './api-client';
-import type { CandidateType, CompanyType, OnboardingStatus, OtpData } from '@/types/api';
+import { uploadDirect, type UploadRef } from './direct-upload';
+import type { ApiResponse, CandidateType, CompanyType, OnboardingStatus, OtpData } from '@/types/api';
 
 /** What the client's answer page shows. status: submitted (waiting) / verified (yes) / rejected (no). */
 export interface AttestationView {
@@ -18,9 +19,31 @@ export const onboardingService = {
   status: () => api<OnboardingStatus>('GET', '/onboarding/status'),
   candidateType: (candidate_type: CandidateType) => api<OnboardingStatus>('POST', '/onboarding/candidate-type', { candidate_type }),
   companyType: (company_type: CompanyType) => api<OnboardingStatus>('POST', '/onboarding/company-type', { company_type }),
-  /** onProgress: 0–100 while the files go up (then the server checks and saves them). */
-  documents: (step: DocStep, fd: FormData, onProgress?: (percent: number) => void) =>
-    upload<OnboardingStatus & { allowed_types?: string[] }>(`/onboarding/documents/${step}`, fd, onProgress),
+  /**
+   * The files of one step. Each goes straight to Cloudinary (services/direct-upload.ts), then the backend gets what
+   * Cloudinary answered; as form-data only when Cloudinary isn't set up. onProgress: 0–100 while the files go up
+   * (then the server checks and saves them). extra: doc_type / business_type.
+   */
+  async documents(step: DocStep, files: File[], extra: Record<string, string>, onProgress?: (percent: number) => void) {
+    type Answer = OnboardingStatus & { allowed_types?: string[] };
+    const total = files.reduce((sum, f) => sum + f.size, 0) || 1;
+    let done = 0;
+    const refs: UploadRef[] = [];
+    for (const file of files) {
+      const up = await uploadDirect(`/onboarding/documents/${step}/upload-signature`, file, (pct) =>
+        onProgress?.(Math.round(((done + (file.size * pct) / 100) / total) * 100)));
+      if ('fallback' in up) {
+        const fd = new FormData();
+        files.forEach((f) => fd.append('files', f));
+        Object.entries(extra).forEach(([k, v]) => fd.append(k, v));
+        return upload<Answer>(`/onboarding/documents/${step}`, fd, onProgress);
+      }
+      if ('error' in up) return up.error as ApiResponse<Answer>;
+      refs.push(up.ref);
+      done += file.size;
+    }
+    return api<Answer>('POST', `/onboarding/documents/${step}`, { ...extra, files: refs });
+  },
   /** Aadhaar through DigiLocker: the link to open. url null = verified already (or no provider in development). */
   identityStart: () => api<IdentityStart>('POST', '/onboarding/identity/start'),
   /** Back from DigiLocker, with the session identityStart answered: did they share their Aadhaar? */

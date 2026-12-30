@@ -5,6 +5,7 @@ import { Field, SelectField } from '@/components/ui/Field';
 import { closeModal, toast } from '@/store/ui-store';
 import { useSession } from '@/store/session-store';
 import { onboardingService } from '@/services/onboarding.service';
+import { shrinkImage } from '@/services/direct-upload';
 import { errMsg } from '@/services/api-client';
 import type { ApiResponse, OnboardingStatus } from '@/types/api';
 import { sleep } from '@/lib/utils';
@@ -106,11 +107,15 @@ export function VerifyStepModal({ k }: { k: StepKey }) {
     if (isDoc) {
       const inputs = k === 'co1' ? (twoDocs ? [f1.current, f2.current] : [f1.current]) : [f1.current];
       const rule = UPLOAD[k] || [IMG_PDF, 10, 1, '', ''];
+      // Big photos are made smaller first (services/direct-upload.ts), so the size rule counts the file that is sent
+      const picked = inputs.map((i) => (i?.files ? Array.from(i.files) : []));
+      if (picked.some((list) => list.some((f) => f.size > 2 * 1048576))) setBusy('Preparing…');
+      const lists = await Promise.all(picked.map((list) => Promise.all(list.map(shrinkImage))));
       for (let i = 0; i < inputs.length; i++) {
-        const m = fileError(inputs[i]?.files, rule[0], rule[1], rule[2]);
+        const m = fileError(inputs[i]?.files ? lists[i] : null, rule[0], rule[1], rule[2]);
         if (m) return fail(k === 'co1' ? 'Document ' + (i + 1) + ': ' + m : m);
       }
-      const files = inputs.flatMap((i) => (i?.files ? Array.from(i.files) : []));
+      const files = lists.flat();
       setBusyFiles(files.map((f) => f.name));
       setBusy('Checking document…');
       const [m] = await Promise.all([checkDocuments(k, files), sleep(900)]);
@@ -118,12 +123,11 @@ export function VerifyStepModal({ k }: { k: StepKey }) {
 
       setBusy('Uploading…');
       setPct(0);
-      const fd = new FormData();
-      files.forEach((f) => fd.append('files', f));
-      if (k === 'inst') fd.append('doc_type', DOC_TYPE[val('docType')] || 'id_card');
-      if (k === 'co1') fd.append('business_type', BUSINESS[val('biz')] || 'pvt_ltd');
-      if (k === 'fl2') fd.append('business_type', 'opc');
-      const j = await onboardingService.documents(DOC_STEP[k as keyof typeof DOC_STEP], fd, setPct);
+      const extra: Record<string, string> = {};
+      if (k === 'inst') extra.doc_type = DOC_TYPE[val('docType')] || 'id_card';
+      if (k === 'co1') extra.business_type = BUSINESS[val('biz')] || 'pvt_ltd';
+      if (k === 'fl2') extra.business_type = 'opc';
+      const j = await onboardingService.documents(DOC_STEP[k as keyof typeof DOC_STEP], files, extra, setPct);
       if (j.code === 1) rememberDocuments(k, files);
       return done(j, DONE_MSG[k] || 'Documents received');
     }

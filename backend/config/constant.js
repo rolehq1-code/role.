@@ -36,6 +36,7 @@ export default {
         PASSWORD_RESET: { max: 20, minutes: 15 }, // forgot-password + reset-password
         ACCOUNT: { max: 20, minutes: 15 },        // change email / phone (codes + password checks), delete account
         UPLOAD: { max: 30, minutes: 15 },
+        UPLOAD_SIGNATURE: { max: 120, minutes: 15 }, // a signature to upload one file straight to Cloudinary (config/directUpload.js)
         JOB_LIST: { max: 300, minutes: 15 }, // guest job listing (home page / jobs page, no login)
         PROFILE_BUILD: { max: 20, minutes: 15 }, // "Build my profile": reads files and runs OCR (CPU)
         SWIPE: { max: 300, minutes: 15 },        // Discover swipes (pass / request)
@@ -324,6 +325,9 @@ export default {
         // verification_documents.stored_name = STORED_PREFIX + the public_id (no prefix = a file in DOCUMENT_DIR)
         VERIFICATION_FOLDER: "verification",
         STORED_PREFIX: "cld:",
+        // Uploaded by the browser straight to Cloudinary, not encrypted (config/directUpload.js): STORED_PLAIN_PREFIX +
+        // the public_id, e.g. "cldp:verification/6/<uuid>.pdf"
+        STORED_PLAIN_PREFIX: "cldp:",
         DELIVERY_TYPE: "authenticated",
         LINK_SECONDS: 300,
     },

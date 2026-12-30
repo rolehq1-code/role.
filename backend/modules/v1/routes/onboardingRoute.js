@@ -6,7 +6,7 @@ import documentUpload from "../../../config/documentUpload.js";
 import constant from "../../../config/constant.js";
 
 const {
-  documentSchema, candidateTypeSchema, companyTypeSchema, identityCompleteSchema, clientAttestationSchema,
+  documentSchema, documentSignatureSchema, candidateTypeSchema, companyTypeSchema, identityCompleteSchema, clientAttestationSchema,
   attestationLinkSchema, attestationAnswerSchema, domainSchema, workEmailSchema, workEmailVerifySchema,
 } = schemas;
 const { RATE_LIMITS, ROLES, IDENTITY, CLIENT_ATTESTATION } = constant;
@@ -17,6 +17,7 @@ const anyRole = middleware.allowedRoles(ROLES.CANDIDATE, ROLES.EMPLOYER);
 const candidates = middleware.allowedRoles(ROLES.CANDIDATE);
 const recruiters = middleware.allowedRoles(ROLES.EMPLOYER);
 const uploadLimit = middleware.rateLimiter(RATE_LIMITS.UPLOAD.max, RATE_LIMITS.UPLOAD.minutes);
+const signatureLimit = middleware.rateLimiter(RATE_LIMITS.UPLOAD_SIGNATURE.max, RATE_LIMITS.UPLOAD_SIGNATURE.minutes);
 const codeLimit = middleware.rateLimiter(RATE_LIMITS.SEND_OTP.max, RATE_LIMITS.SEND_OTP.minutes);
 const identityLimit = middleware.rateLimiter(RATE_LIMITS.IDENTITY.max, RATE_LIMITS.IDENTITY.minutes);
 const identityAccountLimit = middleware.accountRateLimiter(IDENTITY.PER_ACCOUNT.max, IDENTITY.PER_ACCOUNT.minutes);
@@ -28,6 +29,15 @@ const attestationLimit = middleware.rateLimiter(RATE_LIMITS.ATTESTATION.max, RAT
 // ---------- Job seekers and recruiters ----------
 onboardingRoutes.get("/status", anyRole, onboardingController.getStatus);
 
+// Upload, step 1 (config/directUpload.js): where the browser uploads one file of this step on Cloudinary. { file_type }
+onboardingRoutes.post(
+  "/documents/:step/upload-signature",
+  signatureLimit,
+  anyRole,
+  middleware.validateJoi(documentSignatureSchema),
+  onboardingController.documentUploadSignature,
+);
+// Step 2: JSON { files: [Cloudinary's answers], doc_type?, business_type? }, or form-data with the files in "files".
 // :step = institution, employment, resume_docs, case_studies, resume (job seekers) or company_registration
 // (recruiters), see constant.UPLOAD_STEPS. Files in "files". The module checks the step belongs to the user's flow
 onboardingRoutes.post(

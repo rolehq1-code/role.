@@ -6,16 +6,19 @@ import db from "./db.js";
 import constant from "./constant.js";
 import cloudinary from "./cloudinary.js";
 
-// A stored name kept on Cloudinary ("cld:verification/6/<uuid>.bin") → its public_id, else null (a file in DOCUMENT_DIR)
-// Sets up the SDK too (scripts call these helpers before anything else touched Cloudinary)
+// A stored name kept on Cloudinary → its public_id, else null (a file in DOCUMENT_DIR). Two kinds:
+// "cld:verification/6/<uuid>" encrypted here before upload, "cldp:verification/6/<uuid>.pdf" uploaded by the browser
+// as it is (config/directUpload.js). Sets up the SDK too (scripts call these helpers before anything else touched Cloudinary)
+const isPlainCloudinaryFile = (storedName) => Boolean(storedName?.startsWith(constant.CLOUDINARY.STORED_PLAIN_PREFIX));
 const cloudinaryIdOf = (storedName) => {
-    if (!storedName?.startsWith(constant.CLOUDINARY.STORED_PREFIX)) {
+    const prefix = isPlainCloudinaryFile(storedName) ? constant.CLOUDINARY.STORED_PLAIN_PREFIX : constant.CLOUDINARY.STORED_PREFIX;
+    if (!storedName?.startsWith(prefix)) {
         return null;
     }
     if (!cloudinary.isReady()) {
         throw new Error("Cloudinary is not set up (CLOUDINARY_* in .env)");
     }
-    return storedName.slice(constant.CLOUDINARY.STORED_PREFIX.length);
+    return storedName.slice(prefix.length);
 };
 
 const common = {
@@ -196,9 +199,14 @@ const common = {
         return constant.CLOUDINARY.STORED_PREFIX + uploaded.public_id;
     },
 
-    // Is this stored name a file on Cloudinary?
+    // Is this stored name a file on Cloudinary (encrypted or as uploaded)?
     isCloudinaryFile(storedName) {
-        return Boolean(storedName?.startsWith(constant.CLOUDINARY.STORED_PREFIX));
+        return Boolean(storedName?.startsWith(constant.CLOUDINARY.STORED_PREFIX)) || isPlainCloudinaryFile(storedName);
+    },
+
+    // The stored name of a document the browser uploaded to Cloudinary as it is (config/directUpload.js)
+    plainCloudinaryName(publicId) {
+        return constant.CLOUDINARY.STORED_PLAIN_PREFIX + publicId;
     },
 
     // Copies a saved (encrypted) file to a new name of the same user in DOCUMENT_DIR, e.g. a verification resume into
@@ -209,7 +217,9 @@ const common = {
         if (cloudId) {
             const fullPath = path.join(constant.DOCUMENT_DIR, copyName);
             await fs.promises.mkdir(path.dirname(fullPath), { recursive: true });
-            await fs.promises.writeFile(fullPath, await cloudinary.readFile(cloudId), { flag: "wx" });
+            const bytes = await cloudinary.readFile(cloudId);
+            // The copy in DOCUMENT_DIR is always encrypted: a file uploaded as it is gets encrypted here
+            await fs.promises.writeFile(fullPath, isPlainCloudinaryFile(storedName) ? common.encryptFile(bytes) : bytes, { flag: "wx" });
             return copyName;
         }
         await fs.promises.copyFile(
@@ -220,9 +230,12 @@ const common = {
         return copyName;
     },
 
-    // The original bytes of a saved file (on this server or on Cloudinary)
+    // The original bytes of a saved file (on this server or on Cloudinary; a "cldp:" file was never encrypted)
     async readEncryptedFile(storedName) {
         const cloudId = cloudinaryIdOf(storedName);
+        if (cloudId && isPlainCloudinaryFile(storedName)) {
+            return cloudinary.readFile(cloudId);
+        }
         const encrypted = cloudId
             ? await cloudinary.readFile(cloudId)
             : await fs.promises.readFile(path.join(constant.DOCUMENT_DIR, storedName));

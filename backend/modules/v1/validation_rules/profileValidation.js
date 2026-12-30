@@ -1,6 +1,6 @@
 import Joi from "joi";
 import constant from "../../../config/constant.js";
-import { fullName } from "./commonValidation.js";
+import { fullName, uploadFileType, uploadRef } from "./commonValidation.js";
 
 const { PROFILE_LIMITS } = constant;
 
@@ -60,12 +60,20 @@ const saveProfileSchema = Joi.object({
   growth_areas: Joi.string().trim().min(2).max(PROFILE_LIMITS.STRENGTHS).required(),
 });
 
-// Upload a file for the card (form-data "file" + purpose)
+// Upload a file for the card. file: what Cloudinary answered for the file the browser uploaded (config/directUpload.js);
+// without it, form-data "file" + purpose
 const profileFileSchema = Joi.object({
   purpose: Joi.string().valid(...constant.PROFILE_FILES.PURPOSES).required(),
+  file: uploadRef,
+});
+
+// Upload, step 1: the type of the file the browser will upload to Cloudinary
+const profileFileSignatureSchema = Joi.object({
+  file_type: uploadFileType([...constant.PROFILE_FILES.TYPES, "jpeg"]),
 });
 
 export default {
   saveProfileSchema,
   profileFileSchema,
+  profileFileSignatureSchema,
 };

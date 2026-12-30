@@ -10,6 +10,10 @@ const profileController = {
         return profileModule.autoBuild(request, res);
     },
 
+    async fileUploadSignature(request, res) {
+        return profileModule.fileUploadSignature(request, res);
+    },
+
     async uploadFile(request, res) {
         return profileModule.uploadFile(request, res);
     },

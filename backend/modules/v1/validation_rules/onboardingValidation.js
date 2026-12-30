@@ -1,13 +1,20 @@
 import Joi from "joi";
 import constant from "../../../config/constant.js";
-import { email, fullName, otp } from "./commonValidation.js";
+import { email, fullName, otp, uploadFileType, uploadRef } from "./commonValidation.js";
 
-// Upload for one step (multipart, files in "files").
+// Upload for one step. files: what Cloudinary answered for each file the browser uploaded (config/directUpload.js);
+// without it, form-data with the files in "files" (when Cloudinary isn't set up).
 // doc_type: institution only (ID card / bonafide letter / graduation certificate).
 // business_type: company_registration of a registered company (OPC / Pvt Ltd / LLP). Both checked in the module
 const documentSchema = Joi.object({
   doc_type: Joi.string().valid(...constant.INSTITUTION_DOC_TYPES),
   business_type: Joi.string().valid(...Object.keys(constant.BUSINESS_TYPES)),
+  files: Joi.array().items(uploadRef).min(1).max(Math.max(...Object.values(constant.UPLOAD_STEPS).map((r) => r.maxFiles))),
+});
+
+// Upload, step 1: the type of one file the browser will upload for this step (checked against the step in the module)
+const documentSignatureSchema = Joi.object({
+  file_type: uploadFileType([...new Set(Object.values(constant.UPLOAD_STEPS).flatMap((r) => r.types)), "jpeg"]),
 });
 
 // Job seeker "Pick your type"
@@ -61,6 +68,7 @@ const workEmailVerifySchema = Joi.object({
 
 export default {
   documentSchema,
+  documentSignatureSchema,
   candidateTypeSchema,
   companyTypeSchema,
   identityCompleteSchema,

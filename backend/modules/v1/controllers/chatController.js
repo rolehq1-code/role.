@@ -18,6 +18,10 @@ const chatController = {
         return chatModule.sendMessage(request, res);
     },
 
+    async fileUploadSignature(request, res) {
+        return chatModule.fileUploadSignature(request, res);
+    },
+
     async sendFile(request, res) {
         return chatModule.sendFile(request, res);
     },

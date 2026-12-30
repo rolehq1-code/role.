@@ -79,6 +79,17 @@ export const deviceFields = {
   push_token: Joi.string().trim().max(512).allow(null, ""),
 };
 
+// ---------- Files uploaded straight to Cloudinary (config/directUpload.js) ----------
+// Step 1: the type of the file the browser will upload, one of `types`
+export const uploadFileType = (types) => Joi.string().trim().lowercase().valid(...types).required();
+// Step 3: what Cloudinary answered for one file, and the file's name as the user chose it
+export const uploadRef = Joi.object({
+  public_id: Joi.string().trim().max(256).required(),
+  version: Joi.number().integer().min(1).required(),
+  signature: Joi.string().trim().hex().max(128).required(),
+  file_name: Joi.string().trim().max(256).allow(""),
+});
+
 // ---------- Lists (query string of GET requests) ----------
 export const pagination = {
   page: Joi.number().integer().min(1).default(1),

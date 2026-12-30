@@ -33,11 +33,12 @@ const isReady = () => {
 // The folder of one job seeker's resumes: resumes/<user id>
 const resumeFolder = (userId) => `${CLOUDINARY.RESUME_FOLDER}/${userId}`;
 
-// What the browser sends to Cloudinary with the file. The server picks the folder and the file's name (public_id),
-// so a job seeker can only upload into their own folder
-const signedResumeUpload = (userId, fileType) => {
+// What the browser sends to Cloudinary with one file (it never passes through our servers, so Vercel's 4.5 MB request
+// limit doesn't apply). The server picks the folder and the file's name (public_id), so a user can only upload into
+// the folder it was signed for, with the extension of the type it declared (the bytes are checked against it later)
+const signedUpload = (folder, fileType) => {
     const params = {
-        folder: resumeFolder(userId),
+        folder,
         public_id: `${crypto.randomUUID()}.${fileType}`,
         timestamp: Math.round(Date.now() / 1000),
         type: CLOUDINARY.DELIVERY_TYPE,
@@ -48,6 +49,15 @@ const signedResumeUpload = (userId, fileType) => {
         signature: cloudinary.utils.api_sign_request(params, process.env.CLOUDINARY_API_SECRET),
         ...params,
     };
+};
+
+// A resume on the Resumes page: into resumes/<user id>
+const signedResumeUpload = (userId, fileType) => signedUpload(resumeFolder(userId), fileType);
+
+// Is the file in this folder (not a subfolder)? e.g. "verification/6/<uuid>.pdf" in "verification/6"
+const isInFolder = (folder, publicId) => {
+    const rest = String(publicId || "").slice(folder.length + 1);
+    return String(publicId || "").startsWith(`${folder}/`) && rest.length > 0 && !rest.includes("/");
 };
 
 // Did this answer really come from Cloudinary? (its signature = SHA-1 of public_id + version + our secret)
@@ -116,6 +126,6 @@ const removeUserFiles = async (userId) => {
 };
 
 export default {
-    isReady, signedResumeUpload, isGenuineUpload, isInResumeFolder, fileUrl, tempLink, readFile, uploadResumeBytes,
+    isReady, signedUpload, signedResumeUpload, isInFolder, isGenuineUpload, isInResumeFolder, fileUrl, tempLink, readFile, uploadResumeBytes,
     uploadPrivateBytes, removeFile, removeUserFiles,
 };

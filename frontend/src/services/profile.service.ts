@@ -1,7 +1,8 @@
 import { api, upload } from './api-client';
+import { shrinkImage, uploadDirect } from './direct-upload';
 import { useSession } from '@/store/session-store';
 import { toast } from '@/store/ui-store';
-import type { NextStep, Profile, ProfileCardFields, ProfileState } from '@/types/api';
+import type { ApiResponse, NextStep, Profile, ProfileCardFields, ProfileState } from '@/types/api';
 
 export interface SaveProfileBody extends ProfileCardFields {
   full_name: string;
@@ -20,12 +21,22 @@ export interface ProfileFile {
 }
 
 export const profileService = {
-  /** A file for the card: proof for an entry, or a case study / project (PDF, JPG, PNG, Word, 10 MB). */
-  uploadFile: (purpose: 'proof' | 'project', file: File, onProgress?: (percent: number) => void) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    fd.append('purpose', purpose);
-    return upload<{ file: ProfileFile }>('/profile/files', fd, onProgress);
+  /**
+   * A file for the card: proof for an entry, or a case study / project (PDF, JPG, PNG, Word, 10 MB). It goes straight
+   * to Cloudinary (services/direct-upload.ts; a big photo is made smaller first), as form-data only when Cloudinary
+   * isn't set up on the backend.
+   */
+  async uploadFile(purpose: 'proof' | 'project', original: File, onProgress?: (percent: number) => void) {
+    const file = await shrinkImage(original);
+    const up = await uploadDirect('/profile/files/upload-signature', file, onProgress);
+    if ('error' in up) return up.error as ApiResponse<{ file: ProfileFile }>;
+    if ('fallback' in up) {
+      const fd = new FormData();
+      fd.append('file', file);
+      fd.append('purpose', purpose);
+      return upload<{ file: ProfileFile }>('/profile/files', fd, onProgress);
+    }
+    return api<{ file: ProfileFile }>('POST', '/profile/files', { purpose, file: up.ref });
   },
   /** Opens a card file in a new tab (a Cloudinary link, or the file from our server). */
   async openFile(id: number) {

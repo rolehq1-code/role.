@@ -5,7 +5,7 @@ import schemas from "../validation_rules/chatValidation.js";
 import { chatFileUpload } from "../../../config/documentUpload.js";
 import constant from "../../../config/constant.js";
 
-const { messagesSchema, sendMessageSchema, markReadSchema } = schemas;
+const { messagesSchema, sendMessageSchema, markReadSchema, fileSignatureSchema, sendFileSchema } = schemas;
 const { RATE_LIMITS, ROLES } = constant;
 
 const chatRoutes = express.Router();
@@ -13,6 +13,7 @@ const chatRoutes = express.Router();
 const anyRole = middleware.allowedRoles(ROLES.CANDIDATE, ROLES.EMPLOYER);
 const chatLimit = middleware.rateLimiter(RATE_LIMITS.CHAT.max, RATE_LIMITS.CHAT.minutes);
 const uploadLimit = middleware.rateLimiter(RATE_LIMITS.UPLOAD.max, RATE_LIMITS.UPLOAD.minutes);
+const signatureLimit = middleware.rateLimiter(RATE_LIMITS.UPLOAD_SIGNATURE.max, RATE_LIMITS.UPLOAD_SIGNATURE.minutes);
 
 // One thread per match (:id = the match id). Only its two sides can read or write it
 chatRoutes.get("/", chatLimit, anyRole, chatController.listChats);
@@ -20,7 +21,10 @@ chatRoutes.get("/", chatLimit, anyRole, chatController.listChats);
 chatRoutes.post("/realtime-ticket", chatLimit, anyRole, chatController.realtimeTicket);
 chatRoutes.get("/:id/messages", chatLimit, anyRole, middleware.validateJoi(messagesSchema), chatController.listMessages);
 chatRoutes.post("/:id/messages", chatLimit, anyRole, middleware.validateJoi(sendMessageSchema), chatController.sendMessage);
-chatRoutes.post("/:id/files", uploadLimit, anyRole, chatFileUpload, chatController.sendFile);
+// Send a file. Step 1 (config/directUpload.js): where the browser uploads it on Cloudinary (chats/<match id>).
+// Step 2: JSON { file: Cloudinary's answer }, or form-data "file"
+chatRoutes.post("/:id/files/upload-signature", signatureLimit, anyRole, middleware.validateJoi(fileSignatureSchema), chatController.fileUploadSignature);
+chatRoutes.post("/:id/files", uploadLimit, anyRole, chatFileUpload, middleware.validateJoi(sendFileSchema), chatController.sendFile);
 chatRoutes.get("/:id/messages/:messageId/file", chatLimit, anyRole, chatController.openFile);
 chatRoutes.post("/:id/read", chatLimit, anyRole, middleware.validateJoi(markReadSchema), chatController.markRead);
 

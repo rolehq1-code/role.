@@ -9,11 +9,15 @@ import db from "../../../config/db.js";
 import common from "../../../config/common.js";
 import constant from "../../../config/constant.js";
 import cloudinary from "../../../config/cloudinary.js";
+import directUpload from "../../../config/directUpload.js";
 import realtime from "../../../config/realtime.js";
 import middleware from "../../../middleware/middleware.js";
 import { sendDefaultResume, importVerificationResumes, moveLocalResumesToCloudinary } from "./resumeModule.js";
 
 const { ROLES, CHAT, RESUME_STORAGE, REALTIME } = constant;
+
+// A thread's files on Cloudinary: chats/<match id> (the match new messages go into)
+const chatFolder = (matchId) => `${CHAT.CLOUDINARY_FOLDER}/${matchId}`;
 
 const CONTENT_TYPES = {
     pdf: "application/pdf",
@@ -300,21 +304,38 @@ const chatModule = {
         }
     },
 
-    // Send a file (form-data "file"): PDF, JPG, PNG, DOC, DOCX up to CHAT.FILE_MB, type checked from its bytes.
-    // Kept on Cloudinary (chats/<match id>, private) or, until Cloudinary is set up, encrypted on this server
+    // Send a file, step 1: where the browser uploads it on Cloudinary (chats/<match id>, config/directUpload.js).
+    // Only the two sides of an open thread get one, so a stranger can't fill storage. body: { file_type }
+    async fileUploadSignature(request, res) {
+        const userId = request.loginUser.id;
+        try {
+            const thread = await loadThread(db, userId, idFrom(request.params.id));
+            if (!thread) {
+                return middleware.sendError(res, "rest_chat_not_found");
+            }
+            if (!thread.writeId) {
+                return middleware.sendError(res, "rest_chat_closed");
+            }
+            const fileType = request.body.file_type === "jpeg" ? "jpg" : request.body.file_type;
+            return middleware.sendSuccess(res, "rest_keywords_success",
+                directUpload.signature(chatFolder(thread.writeId), fileType, CHAT.FILE_MB));
+        } catch (error) {
+            return middleware.sendServerError(res, "chatModule.fileUploadSignature", error);
+        }
+    },
+
+    // Send a file: PDF, JPG, PNG, DOC, DOCX up to CHAT.FILE_MB, type checked from its bytes. body.file: the file the
+    // browser uploaded to Cloudinary (chats/<match id>, private). Without it, form-data "file": kept on Cloudinary the
+    // same way or, until Cloudinary is set up, encrypted on this server
     async sendFile(request, res) {
         const userId = request.loginUser.id;
         const matchId = idFrom(request.params.id);
-        const file = request.file;
+        let file = request.file;
+        const ref = request.body.file;
         let saved = null; // { storage, stored_name | cloudinary_public_id }
         try {
-            if (!file) {
+            if (!file && !ref) {
                 return middleware.sendError(res, "rest_file_required");
-            }
-            const fileName = common.cleanFileName(file.originalname);
-            const fileType = common.fileTypeOf(file);
-            if (!fileType || !CHAT.FILE_TYPES.includes(fileType)) {
-                return middleware.sendError(res, "rest_file_type_not_allowed", { file: fileName, allowed_types: CHAT.FILE_TYPES });
             }
             // Checked before the upload, so a stranger can't fill storage
             const thread = await loadThread(db, userId, matchId);
@@ -324,10 +345,32 @@ const chatModule = {
             if (!thread.writeId) {
                 return middleware.sendError(res, "rest_chat_closed");
             }
-            if (cloudinary.isReady()) {
-                const uploaded = await cloudinary.uploadPrivateBytes(`${CHAT.CLOUDINARY_FOLDER}/${thread.writeId}`, file.buffer, fileType);
+            if (!file) {
+                const read = await directUpload.read({ folder: chatFolder(thread.writeId), ref, types: CHAT.FILE_TYPES, maxMB: CHAT.FILE_MB });
+                if (read.errorKey) {
+                    if (!read.keep) await cloudinary.removeFile(ref.public_id);
+                    return middleware.sendError(res, read.errorKey, read.data);
+                }
+                // Sent again (e.g. retried): the first request sent it already
+                const same = await db.query("SELECT 1 FROM chat_messages WHERE cloudinary_public_id = $1", [read.file.publicId]);
+                if (same.rows.length > 0) {
+                    return middleware.sendError(res, "rest_resume_upload_invalid");
+                }
+                saved = { storage: RESUME_STORAGE.CLOUDINARY, cloudinary_public_id: read.file.publicId };
+                file = { originalname: read.file.name, buffer: read.file.buffer, size: read.file.size, publicId: read.file.publicId };
+            }
+            const fileName = common.cleanFileName(file.originalname);
+            // A direct upload's type comes from its public_id (the type it was signed for), checked against its bytes
+            const fileType = common.fileTypeOf(file.publicId ? { originalname: file.publicId, buffer: file.buffer } : file);
+            if (!fileType || !CHAT.FILE_TYPES.includes(fileType)) {
+                if (saved) await chatModule.removeStored(saved);
+                return middleware.sendError(res, "rest_file_type_not_allowed", { file: fileName, allowed_types: CHAT.FILE_TYPES });
+            }
+            // A form-data file is saved now (the browser's upload is on Cloudinary already)
+            if (!saved && cloudinary.isReady()) {
+                const uploaded = await cloudinary.uploadPrivateBytes(chatFolder(thread.writeId), file.buffer, fileType);
                 saved = { storage: RESUME_STORAGE.CLOUDINARY, cloudinary_public_id: uploaded.public_id };
-            } else {
+            } else if (!saved) {
                 saved = { storage: RESUME_STORAGE.LOCAL, stored_name: await common.saveEncryptedFile(userId, file.buffer) };
             }
             const result = await saveMessage(userId, matchId, {

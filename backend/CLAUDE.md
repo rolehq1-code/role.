@@ -40,7 +40,8 @@ backend/
 │   ├── mailTemplates.js         What each email says (otp, password_changed, email_changed, account_deleted, message)
 │   ├── surepass.js              Identity step: Aadhaar through DigiLocker (Surepass): startDigilocker, checkDigilocker
 │   ├── multer.js                Image upload to uploads/
-│   ├── documentUpload.js        Verification document upload (in memory, per-step limits)
+│   ├── documentUpload.js        Verification document upload (in memory, per-step limits): the form-data fallback
+│   ├── directUpload.js          Files the browser uploads straight to Cloudinary: signature, then read + check the upload
 │   ├── otp.js                   One-time codes (SMS + email): create with limits, check, mark used
 │   ├── profileExtractor.js      Resume text (unpdf, mammoth, word-extractor, tesseract.js OCR) → profile card fields, cleanProfile
 │   ├── profileBuilder.js        startProfileBuild: background build of the card (one at a time, never twice for the same documents)
@@ -178,6 +179,8 @@ mail.sendEmailLater({ to: email, template: "password_changed", data: { name } })
 - Emails are in English for now (the request language isn't used yet).
 
 `config/multer.js`: `upload.single("field_name")` in a route saves a JPG / PNG (max 2 MB) to the **public** `uploads/` folder (profile photos only). The saved name is `req.file.filename`. Store that name in the database and send `common.imageUrl(name)` to the client.
+
+**Uploads go straight to Cloudinary** (`config/directUpload.js`): Vercel refuses a request over 4.5 MB before it reaches the backend, so verification documents, card files and chat files never pass through our servers. 1. `POST /onboarding/documents/:step/upload-signature`, `/profile/files/upload-signature` or `/chats/:id/files/upload-signature` `{ file_type }` → `{ direct: true, upload_url, api_key, signature, folder, public_id, timestamp, type, max_mb }` (`direct: false` when Cloudinary isn't set up: the app sends form-data as before). Limit `RATE_LIMITS.UPLOAD_SIGNATURE` (120 / 15 min). 2. The browser uploads the file (photos over 2 MB become a JPEG at most 2400 px first, `frontend/src/services/direct-upload.ts`). 3. The save API gets Cloudinary's answer (`uploadRef`: `public_id, version, signature, file_name`; documents: `files: [ … ]`), and `directUpload.read` checks it is Cloudinary's answer, in the folder it was signed for (`verification/<user id>`, `profiles/<user id>`, `chats/<match id>`), its real type from its bytes and its size. A refused upload is removed from Cloudinary. These files are **not encrypted** (private, authenticated): a verification document is saved as `cldp:<public_id>` (`CLOUDINARY.STORED_PLAIN_PREFIX`), which `common.readEncryptedFile` reads without decrypting. Sent twice (a retry) keeps the first save: documents never remove a file a saved document still uses.
 
 `config/documentUpload.js`: for a route with `:step`, reads that step's files (field `files`) into memory with the step's limits from `constant.UPLOAD_STEPS`. The module checks each file's real type from its first bytes (`constant.FILE_SIGNATURES`), then saves it with `common.saveDocument`: **encrypted here (AES-256-GCM, `FILE_ENCRYPTION_KEY`), then uploaded to Cloudinary** as a private raw file `verification/<user id>/<uuid>` (no extension: Cloudinary refuses `.bin`), so local and Render read the same files and a redeploy loses nothing. `stored_name` = `cld:<public_id>`. Without Cloudinary set up it goes to `storage/documents/<user_id>/<random>.bin` as before (no `cld:` prefix). `common.readEncryptedFile`, `copyEncryptedFile` and `removeFiles` handle both kinds.
 

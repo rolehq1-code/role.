@@ -287,6 +287,12 @@ export interface ResumeUploadSignature {
   max_mb: number;
 }
 
+/**
+ * POST .../upload-signature of documents, card files and chat files (services/direct-upload.ts). direct false =
+ * Cloudinary isn't set up on the backend: send the file as form-data instead (the other fields are then missing).
+ */
+export type UploadSignature = { direct: false } | ({ direct: true } & ResumeUploadSignature);
+
 /** GET /account/settings: what the Account page shows. */
 export interface AccountSettings {
   ghost_mode: boolean;

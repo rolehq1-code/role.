@@ -6,6 +6,10 @@ const onboardingController = {
         return onboardingModule.getStatus(request, res);
     },
 
+    async documentUploadSignature(request, res) {
+        return onboardingModule.documentUploadSignature(request, res);
+    },
+
     async uploadDocuments(request, res) {
         return onboardingModule.uploadDocuments(request, res);
     },

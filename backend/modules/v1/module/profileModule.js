@@ -6,6 +6,7 @@ import { startProfileBuild } from "../../../config/profileBuilder.js";
 import { loadResumePoint } from "./onboardingModule.js";
 import common from "../../../config/common.js";
 import cloudinary from "../../../config/cloudinary.js";
+import directUpload from "../../../config/directUpload.js";
 
 const { ONBOARDING_STEP, PROFILE_SOURCES, PROFILE_STATUS, BUILD_STATUS, VERIFICATION_STATUS, PROFILE_FILES, RESUME_STORAGE } = constant;
 
@@ -16,6 +17,9 @@ const FILE_CONTENT_TYPES = {
     doc: "application/msword",
     docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 };
+
+// A job seeker's card files on Cloudinary: profiles/<user id>
+const profileFolder = (userId) => `${PROFILE_FILES.CLOUDINARY_FOLDER}/${userId}`;
 
 // Keeps only file ids that are the user's own uploads (proof on entries, file on projects); anything else → null
 const keepOwnFiles = async (client, userId, p) => {
@@ -174,26 +178,63 @@ const loadProfileRow = async (userId) => {
 // ---------- APIs ----------
 
 const profileModule = {
-    // Upload a file for the card (form-data "file", purpose proof | project): PDF, JPG, PNG, DOC, DOCX up to
-    // PROFILE_FILES.MAX_MB, type checked from the bytes. Answers its id; the app puts it on the entry / project and
-    // saves the card. Cloudinary profiles/<user id> (private), or encrypted on this server until Cloudinary is set up
+    // Upload, step 1: where the browser uploads a card file on Cloudinary (profiles/<user id>, config/directUpload.js).
+    // body: { file_type }. Answers { direct: true, upload_url, … } or { direct: false } (send form-data instead)
+    async fileUploadSignature(request, res) {
+        try {
+            const fileType = request.body.file_type === "jpeg" ? "jpg" : request.body.file_type;
+            return middleware.sendSuccess(res, "rest_keywords_success",
+                directUpload.signature(profileFolder(request.loginUser.id), fileType, PROFILE_FILES.MAX_MB));
+        } catch (error) {
+            return middleware.sendServerError(res, "profileModule.fileUploadSignature", error);
+        }
+    },
+
+    // Upload a file for the card (purpose proof | project): PDF, JPG, PNG, DOC, DOCX up to PROFILE_FILES.MAX_MB, type
+    // checked from the bytes. Answers its id; the app puts it on the entry / project and saves the card.
+    // body.file: the file the browser uploaded to Cloudinary (profiles/<user id>, private). Without it, form-data
+    // "file": kept on Cloudinary the same way, or encrypted on this server until Cloudinary is set up
     async uploadFile(request, res) {
         const userId = request.loginUser.id;
-        const file = request.file;
+        let file = request.file;
+        const ref = request.body.file;
         let saved = null;
         try {
+            if (!file && ref) {
+                const read = await directUpload.read({ folder: profileFolder(userId), ref, types: PROFILE_FILES.TYPES, maxMB: PROFILE_FILES.MAX_MB });
+                if (read.errorKey) {
+                    if (!read.keep) await cloudinary.removeFile(ref.public_id);
+                    return middleware.sendError(res, read.errorKey, read.data);
+                }
+                // Sent again (e.g. retried): the file saved the first time
+                const same = await db.query(
+                    "SELECT id, original_name, file_type, size_bytes FROM profile_files WHERE user_id = $1 AND cloudinary_public_id = $2 AND is_deleted = 0",
+                    [userId, read.file.publicId],
+                );
+                if (same.rows[0]) {
+                    const f = same.rows[0];
+                    return middleware.sendSuccess(res, "rest_profile_file_uploaded", {
+                        file: { id: Number(f.id), name: f.original_name, type: f.file_type, size: f.size_bytes },
+                    });
+                }
+                saved = { storage: RESUME_STORAGE.CLOUDINARY, cloudinary_public_id: read.file.publicId, stored_name: null };
+                file = { originalname: read.file.name, buffer: read.file.buffer, size: read.file.size, publicId: read.file.publicId };
+            }
             if (!file) {
                 return middleware.sendError(res, "rest_file_required");
             }
             const fileName = common.cleanFileName(file.originalname);
-            const fileType = common.fileTypeOf(file);
+            // A direct upload's type comes from its public_id (the type it was signed for), checked against its bytes
+            const fileType = common.fileTypeOf(file.publicId ? { originalname: file.publicId, buffer: file.buffer } : file);
             if (!fileType || !PROFILE_FILES.TYPES.includes(fileType)) {
+                if (saved) await cloudinary.removeFile(saved.cloudinary_public_id);
                 return middleware.sendError(res, "rest_file_type_not_allowed", { file: fileName, allowed_types: PROFILE_FILES.TYPES });
             }
-            if (cloudinary.isReady()) {
-                const up = await cloudinary.uploadPrivateBytes(`${PROFILE_FILES.CLOUDINARY_FOLDER}/${userId}`, file.buffer, fileType);
+            // A form-data file is saved now (the browser's upload is on Cloudinary already)
+            if (!saved && cloudinary.isReady()) {
+                const up = await cloudinary.uploadPrivateBytes(profileFolder(userId), file.buffer, fileType);
                 saved = { storage: RESUME_STORAGE.CLOUDINARY, cloudinary_public_id: up.public_id, stored_name: null };
-            } else {
+            } else if (!saved) {
                 saved = { storage: RESUME_STORAGE.LOCAL, cloudinary_public_id: null, stored_name: await common.saveEncryptedFile(userId, file.buffer) };
             }
             const row = await db.query(

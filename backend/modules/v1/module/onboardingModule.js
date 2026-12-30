@@ -7,6 +7,7 @@ import constant from "../../../config/constant.js";
 import otp from "../../../config/otp.js";
 import mail from "../../../config/mail.js";
 import surepass from "../../../config/surepass.js";
+import directUpload from "../../../config/directUpload.js";
 import middleware from "../../../middleware/middleware.js";
 import { startProfileBuild } from "../../../config/profileBuilder.js";
 
@@ -339,6 +340,23 @@ const dropSteps = async (client, stepIds) => {
 
 // Files: common.fileTypeOf / cleanFileName / saveEncryptedFile / removeFiles (shared with the Resumes APIs)
 
+// The browser uploads a step's files to verification/<user id> on Cloudinary (config/directUpload.js)
+const verificationFolder = (userId) => `${constant.CLOUDINARY.VERIFICATION_FOLDER}/${userId}`;
+
+// Removes stored files that no saved document uses (a refused or replaced upload). A request sent again with the same
+// files (e.g. retried) must not remove what the first one saved
+const removeUnusedFiles = async (userId, storedNames) => {
+    if (storedNames.length === 0) {
+        return;
+    }
+    const used = await db.query(
+        "SELECT stored_name FROM verification_documents WHERE user_id = $1 AND is_deleted = 0 AND stored_name = ANY($2::text[])",
+        [userId, storedNames],
+    );
+    const keep = new Set(used.rows.map((row) => row.stored_name));
+    await common.removeFiles(storedNames.filter((name) => !keep.has(name)));
+};
+
 // ---------- Helpers: company domain and work email ----------
 
 // Private, local and reserved addresses: a company domain pointing only at these is not a live public site
@@ -388,14 +406,36 @@ const onboardingModule = {
         }
     },
 
+    // Upload, step 1: where the browser uploads one file of this step on Cloudinary (config/directUpload.js).
+    // body: { file_type }. Answers { direct: true, upload_url, … } or { direct: false } (send form-data instead)
+    async documentUploadSignature(request, res) {
+        const userId = request.loginUser.id;
+        try {
+            const rule = UPLOAD_STEPS[request.params.step];
+            if (!rule) {
+                return middleware.sendError(res, "rest_step_not_available");
+            }
+            const fileType = request.body.file_type === "jpeg" ? "jpg" : request.body.file_type;
+            if (!rule.types.includes(fileType)) {
+                return middleware.sendError(res, "rest_file_type_not_allowed", { allowed_types: rule.types });
+            }
+            return middleware.sendSuccess(res, "rest_keywords_success",
+                directUpload.signature(verificationFolder(userId), fileType, rule.maxMB));
+        } catch (error) {
+            return middleware.sendServerError(res, "onboardingModule.documentUploadSignature", error);
+        }
+    },
+
     // Uploads the files of one step: job seekers institution, employment, resume_docs, case_studies, resume;
     // recruiters company_registration. Doing a step again replaces its files. Each file must be a real file of an
-    // allowed type, within the size, and not already used (twice in this request, or for another step)
+    // allowed type, within the size, and not already used (twice in this request, or for another step).
+    // body.files: the files the browser uploaded to Cloudinary (kept as they are, "cldp:"); without it, form-data
+    // files (encrypted here, then kept on Cloudinary or in DOCUMENT_DIR)
     async uploadDocuments(request, res) {
         const userId = request.loginUser.id;
         const stepKey = request.params.step;
-        const files = request.files || [];
-        const writtenFiles = []; // saved by this request: removed again if anything fails
+        const refs = request.body.files || [];
+        const writtenFiles = []; // saved by this request (its own and the browser's uploads): removed if anything fails
         let replacedFiles = [];
         let rebuildCard = false; // a resume replaced after Submit: build the draft card again from the new file
 
@@ -404,24 +444,44 @@ const onboardingModule = {
             if (!rule) {
                 return middleware.sendError(res, "rest_step_not_available");
             }
-            if (files.length === 0) {
+            const files = request.files || [];
+            if (files.length === 0 && refs.length === 0) {
                 return middleware.sendError(res, "rest_file_required");
+            }
+            if (files.length + refs.length > rule.maxFiles) {
+                return middleware.sendError(res, "rest_too_many_files");
             }
             const { doc_type, business_type } = request.body;
             if (stepKey === "institution" && !doc_type) {
                 return middleware.sendError(res, "rest_doc_type_required");
             }
 
+            // The browser's uploads: genuine, in this user's folder, the right type and size. Read once each
+            for (const ref of refs) {
+                const read = await directUpload.read({ folder: verificationFolder(userId), ref, types: rule.types, maxMB: rule.maxMB });
+                if (!read.keep) {
+                    writtenFiles.push(common.plainCloudinaryName(ref.public_id));
+                }
+                if (read.errorKey) {
+                    await removeUnusedFiles(userId, writtenFiles);
+                    return middleware.sendError(res, read.errorKey, read.data);
+                }
+                files.push({ originalname: read.file.name, buffer: read.file.buffer, size: read.file.size, publicId: read.file.publicId });
+            }
+
             // Check every file before saving any
             const checked = [];
             for (const file of files) {
                 const name = common.cleanFileName(file.originalname);
-                const file_type = common.fileTypeOf(file);
+                // A direct upload's type comes from its public_id (the type it was signed for), checked against its bytes
+                const file_type = common.fileTypeOf(file.publicId ? { originalname: file.publicId, buffer: file.buffer } : file);
                 if (!file_type || !rule.types.includes(file_type)) {
+                    await removeUnusedFiles(userId, writtenFiles);
                     return middleware.sendError(res, "rest_file_type_not_allowed", { file: name, allowed_types: rule.types });
                 }
                 const sha256 = crypto.createHash("sha256").update(file.buffer).digest("hex");
                 if (checked.some((c) => c.sha256 === sha256)) {
+                    await removeUnusedFiles(userId, writtenFiles);
                     return middleware.sendError(res, "rest_file_duplicate", { file: name });
                 }
                 checked.push({ file, name, file_type, sha256 });
@@ -472,8 +532,13 @@ const onboardingModule = {
                 replacedFiles = old.rows.map((row) => row.stored_name);
 
                 for (const c of checked) {
-                    const stored_name = await common.saveDocument(userId, c.file.buffer);
-                    writtenFiles.push(stored_name);
+                    // A direct upload is already on Cloudinary (and in writtenFiles); a form-data file is saved now
+                    const stored_name = c.file.publicId
+                        ? common.plainCloudinaryName(c.file.publicId)
+                        : await common.saveDocument(userId, c.file.buffer);
+                    if (!c.file.publicId) {
+                        writtenFiles.push(stored_name);
+                    }
                     await client.query(
                         `INSERT INTO verification_documents (user_id, step_id, original_name, stored_name, file_type, size_bytes, sha256)
                          VALUES ($1, $2, $3, $4, $5, $6, $7)`,
@@ -489,17 +554,18 @@ const onboardingModule = {
             });
 
             if (errorKey) {
-                await common.removeFiles(writtenFiles);
+                await removeUnusedFiles(userId, writtenFiles);
                 return middleware.sendError(res, errorKey);
             }
-            await common.removeFiles(replacedFiles);
+            // Old files no saved document uses any more (the same file sent again stays)
+            await removeUnusedFiles(userId, replacedFiles);
             if (rebuildCard) {
                 // Not awaited, like Submit: the draft is rebuilt in the background (a published card is never touched)
                 startProfileBuild(userId).catch((error) => console.error("onboardingModule.uploadDocuments: rebuild failed:", error.message));
             }
             return middleware.sendSuccess(res, "rest_documents_uploaded", await buildStatus(userId));
         } catch (error) {
-            await common.removeFiles(writtenFiles);
+            await removeUnusedFiles(userId, writtenFiles).catch(() => {});
             // The same file sent in two requests at the same moment: the unique index stops the second one
             if (error.code === DB_ERROR.UNIQUE_VIOLATION && error.constraint === "uq_verification_documents_file") {
                 return middleware.sendError(res, "rest_file_used_for_other_step");

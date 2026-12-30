@@ -197,7 +197,8 @@ Sets the new password, lifts the login lock and logs the user out on every devic
 | GET `/onboarding/status` | both | – | Status |
 | POST `/onboarding/candidate-type` | candidate | `{ "candidate_type": "full_time" }` (`full_time`/`freelancer`/`intern`) | Status |
 | POST `/onboarding/company-type` | employer | `{ "company_type": "registered_company" }` (or `founder`) | Status |
-| POST `/onboarding/documents/:step` | both | multipart: `files`, + `doc_type` or `business_type` | Status |
+| POST `/onboarding/documents/:step/upload-signature` | both | `{ "file_type" }` of one file | Upload signature (below) |
+| POST `/onboarding/documents/:step` | both | `{ "files": [upload ref, …] }` + `doc_type` or `business_type` (multipart `files` when the signature said `direct: false`) | Status |
 | POST `/onboarding/identity/start` | both, 5 a day | – | `{ "url", "session", "expires_in_seconds": 600 }`: keep `session`, send the user to `url` (DigiLocker). Already verified: `{ "url": null, "status": <Status> }`; no `SUREPASS_API_TOKEN`: `rest_identity_unavailable` |
 | POST `/onboarding/identity/complete` | both | `{ "session": "..." }`, when DigiLocker sent the user back to `/onboarding/identity` | Status. Not finished → `rest_identity_not_completed`; no Aadhaar in that DigiLocker → `rest_identity_not_aadhaar`; older than an hour or of another user → `rest_identity_session_expired` |
 | POST `/onboarding/client-attestation` | candidate (freelancer), 5 a day | `{ "client_name": "...", "client_email": "..." }` | Status. The client is emailed a link to `/attest?token=…` |
@@ -220,6 +221,16 @@ Sets the new password, lifts the login lock and logs the user out on every devic
 | `company_registration` | 2 | 10 MB | pdf, jpg, png | `business_type`: `opc` (1 file) / `pvt_ltd` / `llp` (2 files) |
 
 Upload errors may return `data: { "file": "...", "allowed_types": [...] }`.
+
+### Upload signature (documents, card files, chat files)
+Files go from the browser straight to Cloudinary (a request through the frontend's proxy is refused over 4.5 MB):
+1. `POST …/upload-signature { "file_type": "pdf" }` for each file → `{ "direct": true, "upload_url", "api_key",
+   "signature", "folder", "public_id", "timestamp", "type", "max_mb" }`. `{ "direct": false }` = Cloudinary isn't set
+   up: send the files as form-data to the save API instead.
+2. POST the file to `upload_url` as form-data: `file` + every other field of step 1 (except `direct`, `max_mb`).
+3. Send Cloudinary's answer to the save API as an **upload ref**: `{ "public_id", "version", "signature", "file_name" }`.
+   The backend checks it is Cloudinary's answer and in the user's folder (else `rest_resume_upload_invalid`), the
+   file's real type and size; a refused file is removed from Cloudinary. Upload it again (new signature) to retry.
 
 ---
 
@@ -447,7 +458,8 @@ Passes are free, and so is a match with a recruiter who asked first. None left �
 | GET `/chats` | – | `{ "chats": [{ "match_id", "card_id", "status", "unread", "last_message": { "id", "kind", "preview", "mine", "created_at" } \| null, "updated_at" }], "unread_total" }` |
 | GET `/chats/:matchId/messages` | `?before=<id>` or `?after=<id>` (optional) | `{ "match_id", "status", "messages": [message], "has_more", "seen_up_to" }` (oldest → newest, 50 a page) |
 | POST `/chats/:matchId/messages` | `{ "text": "..." }` or `{ "resume": true }` (job seekers) | `{ "message": message }` |
-| POST `/chats/:matchId/files` | form-data `file` (PDF, JPG, PNG, DOC, DOCX, 10 MB) | `{ "message": message }` |
+| POST `/chats/:matchId/files/upload-signature` | `{ "file_type" }` | Upload signature (see Onboarding) |
+| POST `/chats/:matchId/files` | `{ "file": upload ref }` (form-data `file` when `direct: false`) (PDF, JPG, PNG, DOC, DOCX, 10 MB) | `{ "message": message }` |
 | GET `/chats/:matchId/messages/:messageId/file` | – | `{ "url", "file_name" }` (Cloudinary) or the file itself |
 | POST `/chats/:matchId/read` | `{ "message_id": 42 }` | `{ "read_id": 42 }` |
 | POST `/chats/realtime-ticket` | – | `{ "ticket", "url": "wss://…/ws", "expires_in_seconds": 60 }` |
@@ -469,6 +481,7 @@ Closed with code 4001 when the device logs out or the account can no longer use 
 
 | Method & URL | Body | Response `data` |
 |---|---|---|
-| POST `/profile/files` | form-data `file` (PDF, JPG, PNG, DOC, DOCX, 10 MB) + `purpose`: `proof` \| `project` | `{ "file": { "id", "name", "type", "size" } }`: put `proof_file_id` on an entry or `file_id` on a project, then `PUT /profile` |
+| POST `/profile/files/upload-signature` | `{ "file_type" }` | Upload signature (see Onboarding) |
+| POST `/profile/files` | `{ "purpose", "file": upload ref }` (form-data `file` when `direct: false`) (PDF, JPG, PNG, DOC, DOCX, 10 MB) + `purpose`: `proof` \| `project` | `{ "file": { "id", "name", "type", "size" } }`: put `proof_file_id` on an entry or `file_id` on a project, then `PUT /profile` |
 | GET `/profile/files/:id` | – | `{ "url", "file_name" }` (Cloudinary) or the file; for the owner or a matched recruiter |
 | POST `/reports` | `{ "job_id": 12 }` or `{ "candidate_id": 44 }` (or neither), `"reason": "fee" \| "fake" \| "abuse" \| "other"`, `"note"` (optional) | `{ "report_id" }` |
